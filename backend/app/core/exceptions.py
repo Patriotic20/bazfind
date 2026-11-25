@@ -123,6 +123,28 @@ class TooManyAttemptsError(DomainError):
     message = "Urinishlar juda ko'p. Keyinroq urinib ko'ring"
 
 
+class PhoneHasNoTelegramError(DomainError):
+    code = "phone_has_no_telegram"
+    message = "Bu raqamda Telegram yo'q — kod Telegram orqali yuboriladi"
+
+
+class VerificationUnavailableError(DomainError):
+    """The code could not be handed to Telegram; nothing the caller did wrong."""
+
+    code = "verification_unavailable"
+    message = "Kodni yuborib bo'lmadi. Birozdan keyin qayta urinib ko'ring"
+
+
+class InvalidCodeError(DomainError):
+    code = "invalid_code"
+    message = "Kod noto'g'ri yoki muddati o'tgan"
+
+
+class PhoneNotVerifiedError(DomainError):
+    code = "phone_not_verified"
+    message = "Telefon raqami tasdiqlanmagan"
+
+
 # --- venue onboarding -------------------------------------------------------
 
 

@@ -16,11 +16,14 @@ from app.core.exceptions import (
     DepositRequiredError,
     DomainError,
     GroupAlreadyExistsError,
+    InvalidCodeError,
     LeadTimeTooShortError,
     NotFoundError,
     PaymentIncompleteError,
     PermissionDeniedError,
     PhoneAlreadyRegisteredError,
+    PhoneHasNoTelegramError,
+    PhoneNotVerifiedError,
     ReceiptAlreadyIssuedError,
     TableAlreadyBookedError,
     TableHasOpenOrderError,
@@ -28,6 +31,7 @@ from app.core.exceptions import (
     ValidationFailedError,
     VenueAlreadyBookedError,
     VenueClosedError,
+    VerificationUnavailableError,
 )
 from app.core.middleware.request_id import get_request_id
 
@@ -49,10 +53,15 @@ DOMAIN_STATUS: dict[type[DomainError], int] = {
     ReceiptAlreadyIssuedError: 409,
     AlreadyReviewedError: 409,
     GroupAlreadyExistsError: 409,
+    PhoneNotVerifiedError: 403,
     # 429: throttles.
     TooManyAttemptsError: 429,
+    # 503: the code channel is down, not the request.
+    VerificationUnavailableError: 503,
     # 422: the request is understood but the business refuses it.
     ValidationFailedError: 422,
+    InvalidCodeError: 422,
+    PhoneHasNoTelegramError: 422,
     VenueClosedError: 422,
     LeadTimeTooShortError: 422,
     CapacityExceededError: 422,

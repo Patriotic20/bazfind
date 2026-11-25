@@ -22,6 +22,7 @@ async def test_check_then_register_yields_a_usable_token(
         "phone": PHONE,
         "registered": False,
         "password_required": False,
+        "verification_required": False,
     }
 
     count = await session.execute(select(func.count()).select_from(User).where(User.phone == PHONE))

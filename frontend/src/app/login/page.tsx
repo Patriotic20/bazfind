@@ -39,6 +39,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { PhoneInput } from "@/components/phone-input";
 import { AmountInput } from "@/components/amount-input";
 import { PasswordInput } from "@/components/password-input";
+import { VerificationCodeStep } from "@/components/verification-code-step";
 import {
   EMPTY_VENUE_SETUP,
   SetupKind,
@@ -60,6 +61,7 @@ import {
   RegionRead,
   DistrictRead,
   NotificationRead,
+  VerificationPurpose,
 } from "@/lib/api";
 
 type Step =
@@ -76,6 +78,8 @@ type Step =
   | "district"
   | "partner_hours"
   | "venue_setup"
+  | "verify_phone"
+  | "reset_password"
   | 4
   | "partner_price"
   | 5
@@ -119,7 +123,7 @@ const FAQS = [
 export default function LoginPage() {
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
-  const { user, login, register, loginStaff, logout, updateProfile, deleteAccount, checkPhone } = useAuth();
+  const { user, login, register, resetPassword, loginStaff, logout, updateProfile, deleteAccount, checkPhone } = useAuth();
   const isDark = theme === "dark";
   const [mounted, setMounted] = useState(false);
   const [isRegistered, setIsRegistered] = useState(false);
@@ -128,6 +132,17 @@ export default function LoginPage() {
   // the profile view while the partner setup is still running — so the profile
   // flashed up before the panel opened.
   const [leaving, setLeaving] = useState(false);
+  // A code to the number's Telegram stands between the phone and what follows:
+  // sign-up (customer or partner) and a forgotten password. `back` and `next`
+  // are the steps either side of the code screen.
+  const [verifyContext, setVerifyContext] = useState<{
+    phone: string;
+    purpose: VerificationPurpose;
+    back: Step;
+    next: Step;
+  } | null>(null);
+  const [verificationToken, setVerificationToken] = useState<string | null>(null);
+  const [newPassword, setNewPassword] = useState("");
   // Step 1 was an interface-language picker; the interface has one language
   // and the server no longer stores a choice, so the wizard starts at 2.
   const [step, setStep] = useState<Step>(2);
@@ -270,6 +285,7 @@ export default function LoginPage() {
         first_name: firstName,
         last_name: lastName,
         password: password.trim(),
+        verification_token: verificationToken,
       });
 
       setIsRegistered(true);
@@ -305,8 +321,11 @@ export default function LoginPage() {
         showToast("Bu raqam ro'yxatdan o'tgan — parolingiz bilan kiring.");
         setUsername(phone);
         setStep("login");
+      } else if (result.verification_required) {
+        setVerificationToken(null);
+        setVerifyContext({ phone: formattedPhone, purpose: "register", back: "register_customer", next: "register_customer_name" });
+        setStep("verify_phone");
       } else {
-        // There is no SMS step behind the API, so none is pretended here.
         setStep("register_customer_name");
       }
     } catch (err) {
@@ -788,7 +807,7 @@ export default function LoginPage() {
         setError("Telefon raqamini to'liq kiriting!");
         return;
       }
-      setStep("partner_password");
+      continueWithPartnerPhone();
     } else if (step === "partner_password") {
       if (password.trim().length < 8) {
         setError("Parol kamida 8 belgidan iborat bo'lsin!");
@@ -798,8 +817,78 @@ export default function LoginPage() {
     }
   };
 
+  /** The partner's number: taken already, or on to its code, or straight on. */
+  const continueWithPartnerPhone = async () => {
+    const formattedPhone = toE164(phone);
+    if (!formattedPhone) {
+      setError("Telefon raqamini to'liq kiriting!");
+      return;
+    }
+    setLoading(true);
+    try {
+      const result = await checkPhone(formattedPhone);
+      if (result.registered) {
+        setError("Bu raqam ro'yxatdan o'tgan — boshqa raqam kiriting yoki tizimga kiring.");
+      } else if (result.verification_required) {
+        setVerificationToken(null);
+        setVerifyContext({ phone: formattedPhone, purpose: "register", back: 6, next: "partner_password" });
+        setStep("verify_phone");
+      } else {
+        setStep("partner_password");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Raqamni tekshirib bo'lmadi");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const startPasswordReset = () => {
+    const formattedPhone = toE164(username);
+    if (loginMode !== "phone" || !formattedPhone) {
+      setError("Avval telefon raqamingizni kiriting.");
+      return;
+    }
+    setError("");
+    setNewPassword("");
+    setVerificationToken(null);
+    setVerifyContext({ phone: formattedPhone, purpose: "reset_password", back: "login", next: "reset_password" });
+    setStep("verify_phone");
+  };
+
+  const handlePasswordResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verifyContext || !verificationToken) return;
+    if (newPassword.trim().length < 8) {
+      setError("Parol kamida 8 belgidan iborat bo'lsin!");
+      return;
+    }
+    setError("");
+    setLoading(true);
+    try {
+      setLeaving(true);
+      await resetPassword(verifyContext.phone, verificationToken, newPassword.trim());
+      showToast("Yangi parol o'rnatildi!");
+      const ownsGroup = await partnerService.getMyGroup().then(() => true, () => false);
+      router.push(ownsGroup ? "/admin" : "/");
+    } catch (err) {
+      setLeaving(false);
+      setError(err instanceof Error ? err.message : "Parolni tiklab bo'lmadi");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleBackStep = () => {
     setError("");
+    if (step === "verify_phone") {
+      setStep(verifyContext?.back ?? 2);
+      return;
+    }
+    if (step === "reset_password") {
+      setStep("login");
+      return;
+    }
     if (step === 2) {
       setStep(2);
     } else if (step === "login" || step === "register_customer") {
@@ -977,7 +1066,13 @@ export default function LoginPage() {
     setLoading(true);
     try {
       setLeaving(true);
-      await register({ phone: formattedPhone, password: password.trim(), first_name: firstName, last_name: rest.join(" ") });
+      await register({
+        phone: formattedPhone,
+        password: password.trim(),
+        first_name: firstName,
+        last_name: rest.join(" "),
+        verification_token: verificationToken,
+      });
       const created = await partnerService.createGroupWithBranch({
         group: { name, primary_venue_type: hasRestaurant ? "restoran" : "toyxona" },
         branch: hasRestaurant ? restaurantBranch : hallBranch,
@@ -2041,11 +2136,76 @@ export default function LoginPage() {
                       </div>
                     </div>
 
+                    <div className="space-y-3 mt-6">
+                      <button
+                        type="submit"
+                        className="w-full flex items-center justify-center gap-2 rounded-xl bg-primary py-3.5 text-sm font-bold text-white shadow-lg hover:bg-primary-hover transition-colors"
+                      >
+                        Kirish <ArrowRight className="h-4 w-4" />
+                      </button>
+                      {loginMode === "phone" && (
+                        <button type="button" onClick={startPasswordReset} className="w-full text-xs font-bold text-[#FF5A00] cursor-pointer">
+                          Parolni unutdim?
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
+
+                {step === "verify_phone" && verifyContext && (
+                  <VerificationCodeStep
+                    key={`${verifyContext.purpose}:${verifyContext.phone}`}
+                    isDark={isDark}
+                    phone={verifyContext.phone}
+                    purpose={verifyContext.purpose}
+                    onBack={handleBackStep}
+                    onVerified={(token) => {
+                      setVerificationToken(token);
+                      setError("");
+                      setStep(verifyContext.next);
+                    }}
+                  />
+                )}
+
+                {step === "reset_password" && (
+                  <form onSubmit={handlePasswordResetSubmit} className="space-y-4 flex-1 flex flex-col justify-between animate-scale-up">
+                    <div className="space-y-4">
+                      <div className="space-y-1.5 text-left">
+                        <div className="flex items-center gap-1.5 -ml-2">
+                          <button
+                            type="button"
+                            onClick={handleBackStep}
+                            className="p-1 rounded-lg transition-colors cursor-pointer text-zinc-950 dark:text-white hover:opacity-75"
+                          >
+                            <ChevronLeft className="h-7 w-7 stroke-[2.5px]" />
+                          </button>
+                          <h2 className={`text-2xl font-extrabold ${isDark ? "text-white" : "text-black"}`}>Yangi parol</h2>
+                        </div>
+                        <p className={`text-xs ${isDark ? "text-white/60" : "text-zinc-500"} pl-7`}>
+                          Raqam tasdiqlandi. Kamida 8 belgidan iborat yangi parol o&apos;ylab toping.
+                        </p>
+                      </div>
+                      {error && (
+                        <div className="rounded-xl bg-red-500/10 border border-red-500/20 p-3 text-xs text-red-400 text-center font-bold">{error}</div>
+                      )}
+                      <div className="rounded-xl border border-foreground/10 dark:border-white/10 bg-foreground/5 dark:bg-white/5 px-3.5 py-3 focus-within:ring-2 focus-within:ring-[#FF5A00]/50 transition-all">
+                        <PasswordInput
+                          required
+                          autoFocus
+                          placeholder="Yangi parol"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          className="block w-full border-0 bg-transparent p-0 text-foreground dark:text-white font-bold outline-none placeholder-foreground/30 dark:placeholder-white/30 focus:ring-0 text-sm"
+                        />
+                      </div>
+                    </div>
                     <button
                       type="submit"
-                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-primary py-3.5 text-sm font-bold text-white shadow-lg hover:bg-primary-hover transition-colors mt-6"
+                      disabled={loading}
+                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-primary py-3.5 text-sm font-bold text-white shadow-lg hover:bg-primary-hover transition-colors disabled:opacity-50"
                     >
-                      Kirish <ArrowRight className="h-4 w-4" />
+                      {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+                      Saqlash va kirish
                     </button>
                   </form>
                 )}

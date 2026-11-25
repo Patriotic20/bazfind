@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field
 
 from app.core.schemas import Password, PhoneNumber, ReadSchema
+from app.modules.auth.enums import VerificationPurpose
 
 
 class PhoneCheck(BaseModel):
@@ -19,6 +20,8 @@ class PhoneCheckResult(ReadSchema):
     phone: str
     registered: bool
     password_required: bool
+    # True when sign-up needs a code sent to the number's Telegram first.
+    verification_required: bool = False
 
 
 class PhoneRegister(BaseModel):
@@ -33,6 +36,8 @@ class PhoneRegister(BaseModel):
     last_name: str = Field(min_length=1, max_length=100)
     password: Password | None = None
     district_id: int | None = None
+    # `POST /v1/auth/phone/verify` dan olingan; tasdiqlash yoqilgan bo'lsa majburiy.
+    verification_token: str | None = Field(default=None, max_length=64)
 
 
 class PhoneLogin(BaseModel):
@@ -45,6 +50,8 @@ class PhoneLogin(BaseModel):
 
     phone: PhoneNumber
     password: str | None = Field(default=None, max_length=128)
+    # Paroli yo'q akkaunt uchun: raqam kod bilan tasdiqlangani.
+    verification_token: str | None = Field(default=None, max_length=64)
 
 
 class PasswordChange(BaseModel):
@@ -95,3 +102,37 @@ class TokenPair(ReadSchema):
     # `false` faqat ismi yo'q holda yaratilgan akkauntlarda bo'ladi — mijoz
     # shunda `/complete-profile` ekranini ko'rsatadi.
     profile_completed: bool = True
+
+
+class PhoneCodeRequest(BaseModel):
+    """Telegram orqali tasdiqlash kodini so'rash."""
+
+    phone: PhoneNumber
+    purpose: VerificationPurpose
+
+
+class PhoneCodeSent(ReadSchema):
+    """Kod yuborildi. Keyingi kodni `resend_after_seconds` dan keyin so'rash mumkin."""
+
+    resend_after_seconds: int
+    expires_in_seconds: int
+
+
+class PhoneCodeVerify(BaseModel):
+    phone: PhoneNumber
+    purpose: VerificationPurpose
+    code: str = Field(min_length=4, max_length=8, pattern=r"^\d+$")
+
+
+class PhoneVerified(ReadSchema):
+    """Bir martalik token: shu raqam va shu maqsad uchun, 15 daqiqa amal qiladi."""
+
+    verification_token: str
+
+
+class PasswordReset(BaseModel):
+    """Parolni unutganda: raqam kod bilan tasdiqlangach, yangi parol o'rnatiladi."""
+
+    phone: PhoneNumber
+    verification_token: str = Field(min_length=1, max_length=64)
+    new_password: Password

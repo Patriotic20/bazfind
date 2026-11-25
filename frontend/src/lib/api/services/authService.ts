@@ -2,6 +2,7 @@ import { apiFetch, setTokens, clearTokens } from "../config";
 import {
   PhoneCheck,
   PhoneCheckResult,
+  PhoneCodeSent,
   PhoneRegister,
   PhoneLogin,
   TelegramLogin,
@@ -12,6 +13,7 @@ import {
   UserProfileUpdate,
   PasswordChange,
   RefreshRequest,
+  VerificationPurpose,
 } from "../types";
 
 export const authService = {
@@ -22,6 +24,39 @@ export const authService = {
       body: JSON.stringify({ phone }),
       skipAuth: true,
     });
+  },
+
+  /** A code to the number's Telegram. Throws `phone_has_no_telegram` when it has none. */
+  async sendPhoneCode(phone: string, purpose: VerificationPurpose): Promise<PhoneCodeSent> {
+    return apiFetch<PhoneCodeSent>("/api/v1/auth/phone/send-code", {
+      method: "POST",
+      body: JSON.stringify({ phone, purpose }),
+      skipAuth: true,
+    });
+  },
+
+  /** A right code becomes a single-use token for that number and purpose. */
+  async verifyPhoneCode(phone: string, purpose: VerificationPurpose, code: string): Promise<string> {
+    const res = await apiFetch<{ verification_token: string }>("/api/v1/auth/phone/verify", {
+      method: "POST",
+      body: JSON.stringify({ phone, purpose, code }),
+      skipAuth: true,
+    });
+    return res.verification_token;
+  },
+
+  /** A new password for a number proven by code; every other session ends. */
+  async resetPassword(phone: string, verificationToken: string, newPassword: string): Promise<TokenPair> {
+    const res = await apiFetch<TokenPair>("/api/v1/auth/password/reset", {
+      method: "POST",
+      body: JSON.stringify({ phone, verification_token: verificationToken, new_password: newPassword }),
+      skipAuth: true,
+    });
+    setTokens({
+      access_token: res.access_token,
+      refresh_token: res.refresh_token,
+    });
+    return res;
   },
 
   // Register new user with phone

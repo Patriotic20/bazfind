@@ -5,7 +5,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.auth_mode import validate_auth_settings
-from app.core.config import settings
+from app.core.code_store import RedisCodeStore, set_code_store
+from app.core.config import AppEnv, settings
 from app.core.database.db_helper import db_helper
 from app.core.handlers import register_exception_handlers
 from app.core.logging import setup_logging
@@ -23,6 +24,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     # First, because it is the guard whose failure matters most: an API that has
     # shipped with authentication off must not reach the point of opening a port.
     validate_auth_settings()
+
+    # Codes must outlive one worker and one restart once deployed; locally and in
+    # the suite the in-memory default is enough and needs no Redis.
+    if settings.env is not AppEnv.LOCAL:
+        set_code_store(RedisCodeStore())
 
     yield
 

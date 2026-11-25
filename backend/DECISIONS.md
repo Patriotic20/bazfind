@@ -560,6 +560,18 @@ same check now refuses a service of another chain or one switched off. A
 to'yxona's default guest band spans its `capacity_min`-`capacity_max`, so a
 count outside the hall is refused by the band rather than priced at nothing.
 
+Phone numbers are verified by a code sent to the number's Telegram through
+Telegram Gateway (`telegram.gateway_token`). The code is generated and checked
+here — Gateway only carries it — so checking needs no network call and another
+channel can deliver the same code later. Only a keyed hash is stored, with five
+tries, a one-minute cooldown and five sends an hour per number; a right code
+becomes a single-use token bound to the number and its purpose (register, login,
+reset_password). With no Gateway token configured verification is off and
+`register` works without a code, which is what local runs and the suite rely on.
+`login` used to open a passwordless account — one made through Telegram that
+later shared its number — to anyone typing the number; with verification on it
+now needs a login code.
+
 ## Verification
 
 | Check | Result |

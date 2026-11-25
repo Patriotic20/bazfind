@@ -54,6 +54,16 @@ export interface PhoneCheckResult {
   phone: string;
   registered: boolean;
   password_required: boolean;
+  /** Sign-up needs a code sent to the number's Telegram first. */
+  verification_required?: boolean;
+}
+
+/** What a phone code is spent on; a token for one cannot be spent on another. */
+export type VerificationPurpose = "register" | "login" | "reset_password";
+
+export interface PhoneCodeSent {
+  resend_after_seconds: number;
+  expires_in_seconds: number;
 }
 
 export interface PhoneRegister {
@@ -63,11 +73,14 @@ export interface PhoneRegister {
   password?: string | null;
   language_id?: number | null;
   district_id?: number | null;
+  /** From `verifyPhoneCode`; required while phone verification is switched on. */
+  verification_token?: string | null;
 }
 
 export interface PhoneLogin {
   phone: string;
   password?: string | null;
+  verification_token?: string | null;
 }
 
 export interface TelegramLogin {

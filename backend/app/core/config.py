@@ -100,10 +100,18 @@ class TelegramConfig(BaseModel):
     # Where the bot's button sends people. A `web_app` button, so the Mini App
     # opens inside Telegram with initData rather than in a browser without it.
     app_url: str = ""
+    # Telegram Gateway (gateway.telegram.org), which delivers sign-up codes to a
+    # phone's Telegram. Empty switches phone verification off: registration then
+    # works without a code, as it does locally and in the suite.
+    gateway_token: str = ""
 
     @property
     def enabled(self) -> bool:
         return bool(self.bot_token)
+
+    @property
+    def verifies_phones(self) -> bool:
+        return bool(self.gateway_token)
 
 
 class AppEnv(StrEnum):

@@ -17,7 +17,7 @@ from app.core.security import (
     hash_secret,
     verify_secret,
 )
-from app.modules.auth.enums import UserRole, UserStatus
+from app.modules.auth.enums import UserRole, UserStatus, VerificationPurpose
 from app.modules.auth.models import RefreshToken, User
 from app.modules.auth.repositories import (
     RefreshTokenRepository,
@@ -25,16 +25,25 @@ from app.modules.auth.repositories import (
 )
 from app.modules.auth.schemas import (
     PasswordChange,
+    PasswordReset,
     PhoneCheck,
     PhoneCheckResult,
+    PhoneCodeRequest,
+    PhoneCodeSent,
+    PhoneCodeVerify,
     PhoneLogin,
     PhoneRegister,
+    PhoneVerified,
     StaffLogin,
     TelegramContactShare,
     TelegramLogin,
     TokenPair,
 )
 from app.modules.auth.schemas.user import UserRead
+from app.modules.auth.services.phone_verification_service import (
+    CODE_TTL_SECONDS,
+    PhoneVerificationService,
+)
 from app.modules.auth.telegram import TelegramUser, parse_contact, parse_init_data
 
 ACCESS_TOKEN_TTL = timedelta(minutes=30)
@@ -64,6 +73,7 @@ class AuthService:
         self.session = session
         self.users = UserRepository(session)
         self.tokens = RefreshTokenRepository(session)
+        self.verification = PhoneVerificationService()
 
     async def check_phone(self, payload: PhoneCheck) -> PhoneCheckResult:
         """Which of the two next screens the client should show. No token."""
@@ -72,7 +82,48 @@ class AuthService:
             phone=payload.phone,
             registered=user is not None,
             password_required=user is not None and user.password_hash is not None,
+            verification_required=PhoneVerificationService.required(),
         )
+
+    async def send_phone_code(self, payload: PhoneCodeRequest) -> PhoneCodeSent:
+        """A code to the number's Telegram, for a purpose that fits the number.
+
+        Refused before anything is sent when it cannot be used — a sign-up code
+        for a number already registered, a reset code for one that is not — so a
+        code that leads nowhere is never paid for.
+        """
+        registered = await self.users.get_by_phone(payload.phone) is not None
+        if payload.purpose is VerificationPurpose.REGISTER and registered:
+            raise PhoneAlreadyRegisteredError()
+        if payload.purpose is not VerificationPurpose.REGISTER and not registered:
+            raise NotFoundError("Bu raqam ro'yxatdan o'tmagan")
+        resend_after = await self.verification.send_code(payload.phone, payload.purpose)
+        return PhoneCodeSent(resend_after_seconds=resend_after, expires_in_seconds=CODE_TTL_SECONDS)
+
+    async def verify_phone_code(self, payload: PhoneCodeVerify) -> PhoneVerified:
+        token = await self.verification.verify_code(payload.phone, payload.purpose, payload.code)
+        return PhoneVerified(verification_token=token)
+
+    async def reset_password(self, payload: PasswordReset) -> TokenPair:
+        """A new password for a number proven by code, and every old session ended.
+
+        Signing out everywhere is the point: someone resetting a password may be
+        doing it because another device has it.
+        """
+        now = utcnow_naive()
+        user = await self.users.get_by_phone(payload.phone)
+        if user is None:
+            raise NotFoundError("Bu raqam ro'yxatdan o'tmagan")
+        await self.verification.consume(
+            payload.verification_token, payload.phone, VerificationPurpose.RESET_PASSWORD
+        )
+        self._require_usable(user)
+        await self.users.set_password(user.id, hash_secret(payload.new_password))
+        await self.tokens.revoke_all_for_user(user.id, now)
+        await self.users.touch_last_login(user.id, now)
+        pair = await self._issue_tokens_in_transaction(user, now)
+        await self.session.commit()
+        return pair
 
     async def register(self, payload: PhoneRegister) -> TokenPair:
         """Create the account and sign in, in one step.
@@ -83,6 +134,10 @@ class AuthService:
         existing = await self.users.get_by_phone(payload.phone)
         if existing is not None:
             raise PhoneAlreadyRegisteredError()
+        if PhoneVerificationService.required():
+            await self.verification.consume(
+                payload.verification_token, payload.phone, VerificationPurpose.REGISTER
+            )
 
         try:
             user = await self.users.create(
@@ -212,6 +267,12 @@ class AuthService:
             payload.password and verify_secret(payload.password, user.password_hash)
         ):
             raise PermissionDeniedError(BAD_CREDENTIALS)
+        # An account with no password — one made through Telegram that later
+        # shared its number — would otherwise open to anyone who types the number.
+        if user.password_hash is None and PhoneVerificationService.required():
+            await self.verification.consume(
+                payload.verification_token, payload.phone, VerificationPurpose.LOGIN
+            )
 
         self._require_usable(user)
 

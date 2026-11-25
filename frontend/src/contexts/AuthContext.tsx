@@ -5,6 +5,7 @@ import {
   UserRead,
   PhoneLogin,
   PhoneRegister,
+  PhoneCheckResult,
   StaffLogin,
   UserProfileUpdate,
   TokenPair,
@@ -23,9 +24,10 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isPartner: boolean;
   isAdmin: boolean;
-  checkPhone: (phone: string) => Promise<{ phone: string; registered: boolean; password_required: boolean }>;
+  checkPhone: (phone: string) => Promise<PhoneCheckResult>;
   login: (data: PhoneLogin) => Promise<TokenPair>;
   register: (data: PhoneRegister) => Promise<TokenPair>;
+  resetPassword: (phone: string, verificationToken: string, newPassword: string) => Promise<TokenPair>;
   loginStaff: (data: StaffLogin) => Promise<TokenPair>;
   loginTelegram: (initData: string) => Promise<TokenPair>;
   logout: () => Promise<void>;
@@ -119,6 +121,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return tokens;
   };
 
+  const resetPassword = async (phone: string, verificationToken: string, newPassword: string): Promise<TokenPair> => {
+    const tokens = await authService.resetPassword(phone, verificationToken, newPassword);
+    await refreshUser();
+    return tokens;
+  };
+
   const loginStaff = async (data: StaffLogin): Promise<TokenPair> => {
     const tokens = await authService.loginStaff(data);
     await refreshUser();
@@ -179,6 +187,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         checkPhone,
         login,
         register,
+        resetPassword,
         loginStaff,
         loginTelegram,
         logout,

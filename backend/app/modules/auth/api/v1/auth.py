@@ -5,10 +5,15 @@ from app.modules.auth.api.dependencies import AuthServiceDep, UserServiceDep
 from app.modules.auth.api.tokens import with_access_token
 from app.modules.auth.schemas import (
     PasswordChange,
+    PasswordReset,
     PhoneCheck,
     PhoneCheckResult,
+    PhoneCodeRequest,
+    PhoneCodeSent,
+    PhoneCodeVerify,
     PhoneLogin,
     PhoneRegister,
+    PhoneVerified,
     RefreshRequest,
     StaffLogin,
     TelegramContactShare,
@@ -33,6 +38,50 @@ router = APIRouter(prefix="/v1/auth", tags=["auth"])
 )
 async def phone_check(payload: PhoneCheck, service: AuthServiceDep) -> PhoneCheckResult:
     return await service.check_phone(payload)
+
+
+@router.post(
+    "/phone/send-code",
+    response_model=PhoneCodeSent,
+    operation_id="auth_phone_send_code",
+    summary="Tasdiqlash kodini yuborish",
+    description=(
+        "Kod raqamning Telegramiga (Telegram Gateway) yuboriladi, 5 daqiqa amal "
+        "qiladi. Raqamga daqiqada bir, soatiga 5 tagacha kod. Raqamda Telegram "
+        "bo'lmasa `phone_has_no_telegram`."
+    ),
+)
+async def phone_send_code(payload: PhoneCodeRequest, service: AuthServiceDep) -> PhoneCodeSent:
+    return await service.send_phone_code(payload)
+
+
+@router.post(
+    "/phone/verify",
+    response_model=PhoneVerified,
+    operation_id="auth_phone_verify",
+    summary="Kodni tekshirish",
+    description=(
+        "To'g'ri kod bir martalik `verification_token` ga almashtiriladi — u "
+        "`register`, `login` yoki `password/reset` ga yuboriladi. 5 ta xato urinishdan "
+        "keyin kod bekor bo'ladi."
+    ),
+)
+async def phone_verify(payload: PhoneCodeVerify, service: AuthServiceDep) -> PhoneVerified:
+    return await service.verify_phone_code(payload)
+
+
+@router.post(
+    "/password/reset",
+    response_model=TokenPair,
+    operation_id="auth_password_reset",
+    summary="Parolni tiklash",
+    description=(
+        "Raqam kod bilan tasdiqlangach yangi parol o'rnatiladi va barcha eski "
+        "seanslar yopiladi. Javobda yangi tokenlar."
+    ),
+)
+async def password_reset(payload: PasswordReset, service: AuthServiceDep) -> TokenPair:
+    return with_access_token(await service.reset_password(payload))
 
 
 @router.post(
