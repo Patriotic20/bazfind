@@ -27,6 +27,8 @@ def build_booking(
     table_id: int | None = None,
     guest_tier_id: int | None = None,
     booking_date: date = BOOKING_DATE,
+    hall_key: str | None = None,
+    session_key: str | None = None,
 ) -> Booking:
     suffix = factories.unique_suffix()
     return Booking(
@@ -47,6 +49,8 @@ def build_booking(
         receipt_number=f"R-{suffix}",
         ticket_code=f"T-{suffix}"[:16],
         qr_token=f"Q-{suffix}",
+        hall_key=hall_key,
+        session_key=session_key,
         table_id=table_id,
         guest_tier_id=guest_tier_id,
     )
@@ -120,12 +124,12 @@ async def test_adjacent_table_bookings_are_allowed(session: AsyncSession) -> Non
     assert second.id is not None
 
 
-async def test_concurrent_hall_events_for_one_day_leave_one_survivor(
+async def test_concurrent_hall_events_for_one_slot_leave_one_survivor(
     committing_sessions: tuple[AsyncSession, AsyncSession],
 ) -> None:
-    """Two real connections race for the same venue and date.
+    """Two real connections race for the same hall, session and day.
 
-    `one_hall_event_per_day` is a partial unique index, so the second writer is
+    `one_hall_event_per_slot` is a partial unique index, so the second writer is
     rejected rather than both being accepted. This needs two committed
     transactions: a savepoint inside one transaction is invisible to the other
     connection, so a single-session version would prove nothing about the race.
@@ -147,37 +151,64 @@ async def test_concurrent_hall_events_for_one_day_leave_one_survivor(
 
     venue_id, tier_id, user_id = venue.id, tier.id, user.id
 
-    await BookingRepository(first_session).create_hall_event(
-        build_booking(
+    def evening(start: time) -> Booking:
+        return build_booking(
             user_id=user_id,
             venue_id=venue_id,
             kind=BookingKind.HALL_EVENT,
-            start_time=time(10, 0),
+            start_time=start,
             end_time=time(23, 0),
             guest_tier_id=tier_id,
+            hall_key="katta",
+            session_key="kechki",
         )
-    )
+
+    await BookingRepository(first_session).create_hall_event(evening(time(18, 0)))
     await first_session.commit()
 
     with pytest.raises(IntegrityError) as exc_info:
-        await BookingRepository(second_session).create_hall_event(
-            build_booking(
-                user_id=user_id,
-                venue_id=venue_id,
-                kind=BookingKind.HALL_EVENT,
-                start_time=time(12, 0),
-                end_time=time(22, 0),
-                guest_tier_id=tier_id,
-            )
-        )
+        await BookingRepository(second_session).create_hall_event(evening(time(19, 0)))
 
-    assert "one_hall_event_per_day" in str(exc_info.value)
+    assert "one_hall_event_per_slot" in str(exc_info.value)
 
     # Exactly one survived.
     surviving = await first_session.execute(
         select(func.count()).select_from(Booking).where(Booking.venue_id == venue_id)
     )
     assert surviving.scalar_one() == 1
+
+
+async def test_one_day_takes_a_nahor_and_a_wedding_in_one_hall(session: AsyncSession) -> None:
+    """The morning plov and the evening wedding are two slots, not one day."""
+    venue = await factories.make_venue(session)
+    tier = VenueGuestTier(
+        venue_id=venue.id, min_guests=1, max_guests=500, base_price=Decimal("0"), sort_order=0
+    )
+    session.add(tier)
+    user = await factories.make_user(session)
+    await session.flush()
+    repository = BookingRepository(session)
+    for session_key, start, end in (
+        ("nahor", time(6, 0), time(10, 0)),
+        ("kechki", time(18, 0), time(23, 0)),
+    ):
+        await repository.create_hall_event(
+            build_booking(
+                user_id=user.id,
+                venue_id=venue.id,
+                kind=BookingKind.HALL_EVENT,
+                start_time=start,
+                end_time=end,
+                guest_tier_id=tier.id,
+                hall_key="katta",
+                session_key=session_key,
+            )
+        )
+
+    count = await session.execute(
+        select(func.count()).select_from(Booking).where(Booking.venue_id == venue.id)
+    )
+    assert count.scalar_one() == 2
 
 
 async def test_check_in_returns_none_when_booking_is_not_confirmed(

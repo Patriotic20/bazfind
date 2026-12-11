@@ -18,7 +18,7 @@ from sqlalchemy import (
     Time,
     text,
 )
-from sqlalchemy.dialects.postgresql import TSRANGE, ExcludeConstraint
+from sqlalchemy.dialects.postgresql import JSONB, TSRANGE, ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database.base import Base
@@ -68,14 +68,20 @@ class Booking(IdIntPk, TimestampMixin, Base):
             using="gist",
             where=text("status IN ('pending', 'confirmed', 'checked_in')"),
         ),
-        # One hall event per venue per day.
+        # One live hall event per hall and session of a day — a to'yxona sells
+        # its small hall and its big one, and the morning nahor and the evening
+        # wedding, separately. Rows without a slot (made before halls existed)
+        # are left out: NULLs never collide.
         Index(
-            "one_hall_event_per_day",
+            "one_hall_event_per_slot",
             "venue_id",
             "booking_date",
+            "hall_key",
+            "session_key",
             unique=True,
             postgresql_where=text(
                 "kind = 'hall_event' AND status IN ('pending', 'confirmed', 'checked_in')"
+                " AND hall_key IS NOT NULL"
             ),
         ),
         Index("ix_bookings_venue_id_booking_date_status", "venue_id", "booking_date", "status"),
@@ -143,6 +149,12 @@ class Booking(IdIntPk, TimestampMixin, Base):
     guest_tier_id: Mapped[int | None] = mapped_column(
         ForeignKey("venue_guest_tiers.id"), nullable=True
     )
+    # The hall and session the event holds, by their keys in the CRM settings,
+    # plus how they read when booked — a later rename must not rewrite a ticket.
+    hall_key: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    session_key: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    hall_info: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    session_info: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     venue_service_id: Mapped[int | None] = mapped_column(
         ForeignKey("venue_services.id"), nullable=True
     )

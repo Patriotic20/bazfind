@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from datetime import date as date_type
 from datetime import datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,9 +12,15 @@ from app.core.database.mixins import utcnow_naive
 from app.core.exceptions import (
     BookingNotCheckInableError,
     CapacityExceededError,
+    DomainError,
+    HallCapacityExceededError,
+    HallNotFoundError,
+    HallSlotClosedError,
+    HallSlotTakenError,
     LeadTimeTooShortError,
     NotFoundError,
     PermissionDeniedError,
+    SessionNotFoundError,
     TableAlreadyBookedError,
     ValidationFailedError,
     VenueClosedError,
@@ -40,12 +47,16 @@ from app.modules.bookings.schemas import (
     BookingServiceCreate,
     BookingServiceRead,
     HallEventCreate,
+    HallInfoRead,
     PriceLineRead,
     SeatedSummary,
+    SessionInfoRead,
     TableReservationCreate,
     VenueBookingRead,
 )
+from app.modules.hall_crm.schemas import HallSchema, HallSessionSchema, HallSettingsRead
 from app.modules.hall_crm.services import HallAvailabilityService
+from app.modules.hall_crm.services.slots import session_for
 from app.modules.menu.models import MenuItem
 from app.modules.menu.repositories import MenuItemRepository
 from app.modules.services.enums import ServicePriceUnit
@@ -170,13 +181,29 @@ class BookingService:
         return await self._detail_in_transaction(created, venue_name=None)
 
     async def create_hall_event(self, user_id: int, payload: HallEventCreate) -> BookingOwnerDetail:
+        """A hall in a session of a day, held from the moment it is asked for.
+
+        The day's lock is taken before anything is checked, so two families
+        asking for one slot are decided one after the other; the slot index on
+        `bookings` refuses whatever the lock could not see.
+        """
         venue = await self._require_venue(payload.venue_id)
         await self._guard_lead_time(venue, payload.booking_date)
-        await self._guard_open(venue.id, payload.booking_date, payload.start_time)
-        # Every hall taken in that session by the to'yxona's own CRM bookings.
-        await HallAvailabilityService(self.session).require_free(
-            venue.id, payload.booking_date, payload.start_time
-        )
+        halls = HallAvailabilityService(self.session)
+        await halls.occupancy.lock_day(venue.id, payload.booking_date)
+        await halls.occupancy.expire_unanswered(venue.id)
+        settings = await halls.settings.settings_in_transaction(venue.id)
+        if payload.hall_key is not None and payload.session_key is not None:
+            hall, session = await self._chosen_slot(venue, payload, settings, halls)
+            start_time, end_time = _session_times(session)
+        else:
+            # An app that predates halls picks an hour; the hall and session
+            # are chosen for it.
+            await self._guard_open(venue.id, payload.booking_date, payload.start_time)
+            session_key = session_for(settings, payload.start_time)
+            session = next(s for s in settings.sessions if s.key == session_key)
+            hall = await self._smallest_free_hall(venue, payload, settings, session, halls)
+            start_time, end_time = payload.start_time, payload.end_time
 
         tier = await self.tiers.get_for_guest_count(venue.id, payload.guests_count)
         if tier is None:
@@ -202,8 +229,8 @@ class BookingService:
             venue_id=venue.id,
             kind=BookingKind.HALL_EVENT,
             booking_date=payload.booking_date,
-            start_time=payload.start_time,
-            end_time=payload.end_time,
+            start_time=start_time,
+            end_time=end_time,
             guests_count=payload.guests_count,
             status=BookingStatus.PENDING,
             contact_name=payload.contact_name,
@@ -217,9 +244,13 @@ class BookingService:
             ticket_code=generate_token(8)[:TICKET_CODE_LENGTH],
             qr_token=generate_token(16)[:QR_TOKEN_LENGTH],
             auto_cancel_at=self._auto_cancel_at(
-                payload.booking_date, payload.start_time, venue.late_grace_minutes
+                payload.booking_date, start_time, venue.late_grace_minutes
             ),
             guest_tier_id=tier.id,
+            hall_key=hall.key,
+            session_key=session.key,
+            hall_info=hall.model_dump(mode="json"),
+            session_info=session.model_dump(mode="json"),
         )
 
         try:
@@ -235,6 +266,56 @@ class BookingService:
 
         await get_availability_cache().invalidate(venue_availability_prefix(venue.id))
         return await self._detail_in_transaction(created, venue_name=None)
+
+    async def _chosen_slot(
+        self,
+        venue: Venue,
+        payload: HallEventCreate,
+        settings: HallSettingsRead,
+        halls: HallAvailabilityService,
+    ) -> tuple[HallSchema, HallSessionSchema]:
+        hall = next((h for h in settings.halls if h.key == payload.hall_key), None)
+        if hall is None:
+            raise HallNotFoundError()
+        session = next((s for s in settings.sessions if s.key == payload.session_key), None)
+        if session is None:
+            raise SessionNotFoundError()
+        if payload.guests_count > hall.capacity:
+            raise HallCapacityExceededError(details={"capacity": hall.capacity})
+        # A session runs on its own clock, which may begin before the venue's
+        # posted hours (a 06:00 nahor); what must hold is that the day is open.
+        if payload.booking_date.weekday() in await halls.occupancy.closed_weekdays(venue.id):
+            raise VenueClosedError("To'yxona bu kuni ishlamaydi")
+        await halls.require_slot(venue.id, settings, payload.booking_date, hall.key, session.key)
+        return hall, session
+
+    async def _smallest_free_hall(
+        self,
+        venue: Venue,
+        payload: HallEventCreate,
+        settings: HallSettingsRead,
+        session: HallSessionSchema,
+        halls: HallAvailabilityService,
+    ) -> HallSchema:
+        """The smallest hall the guests fit in that is free in the session."""
+        roomy = sorted(
+            (h for h in settings.halls if h.capacity >= payload.guests_count),
+            key=lambda h: h.capacity,
+        )
+        if not roomy:
+            biggest = max(h.capacity for h in settings.halls)
+            raise HallCapacityExceededError(details={"capacity": biggest})
+        refusal: DomainError = HallSlotTakenError()
+        for hall in roomy:
+            try:
+                await halls.require_slot(
+                    venue.id, settings, payload.booking_date, hall.key, session.key
+                )
+            except (HallSlotTakenError, HallSlotClosedError) as error:
+                refusal = error
+                continue
+            return hall
+        raise refusal
 
     async def list_for_user(
         self, user_id: int, statuses: Sequence[str] | None = None
@@ -254,6 +335,8 @@ class BookingService:
                 total_amount=row.booking.total_amount,
                 currency=row.booking.currency,
                 table_number=row.table.number if row.table is not None else None,
+                hall=_hall_read(row.booking.hall_info),
+                session=_session_read(row.booking.session_info),
             )
             for row in rows
         ]
@@ -401,9 +484,13 @@ class BookingService:
 
     @staticmethod
     def _venue_read(row: VenueBookingRow) -> VenueBookingRead:
+        base = BookingRead.model_validate(row.booking)
         return VenueBookingRead.model_validate(
             {
-                **BookingRead.model_validate(row.booking).model_dump(),
+                **base.model_dump(exclude={"hall", "session"}),
+                # Under the names the fields read from, as the model has them.
+                "hall_info": row.booking.hall_info,
+                "session_info": row.booking.session_info,
                 "venue_name": row.venue_name,
                 "table_number": row.table_number,
             }
@@ -685,3 +772,19 @@ class _Quote:
         self.total = total
         self.currency = currency
         self.lines = lines
+
+
+def _session_times(session: HallSessionSchema) -> tuple[time, time]:
+    """A session's start and end as a booking stores them. One that runs past
+    midnight ends at 23:59: a booking ends on the day it starts."""
+    start = time.fromisoformat(session.starts_at)
+    end = time.fromisoformat(session.ends_at)
+    return start, end if end > start else time(23, 59)
+
+
+def _hall_read(info: dict[str, Any] | None) -> HallInfoRead | None:
+    return HallInfoRead.model_validate(info) if info else None
+
+
+def _session_read(info: dict[str, Any] | None) -> SessionInfoRead | None:
+    return SessionInfoRead.model_validate(info) if info else None

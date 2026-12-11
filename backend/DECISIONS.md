@@ -572,6 +572,22 @@ reset_password). With no Gateway token configured verification is off and
 later shared its number — to anyone typing the number; with verification on it
 now needs a login code.
 
+A to'yxona is sold by slot — a hall in a session of a day — not by day. The
+`one_hall_event_per_day` index let a branch take one online booking a date, so
+its small and big halls, or a morning nahor and an evening wedding, could not
+go to two families. Bookings now carry `hall_key`/`session_key` plus how the
+hall and session read when booked, and `one_hall_event_per_slot` replaces the
+per-day index; an owner's own cards get the same rule once their deposit is in.
+A booking holds its slot from `pending`, and a request the venue leaves
+unanswered for 48 hours expires — there is no scheduler, so this runs wherever
+a slot is read or taken. Every slot write takes a transaction-scoped advisory
+lock on the venue and day before checking, so a booking, a card moved to a
+deposit and a closing are decided one after another; the unique indexes are
+the backstop. `GET /v1/venues/{id}/halls/availability` returns the halls,
+sessions and booked or closed cells without names or phones; the old
+`/availability` now greys a day only when no slot is left. Bookings made before
+this keep taking their whole day.
+
 ## Verification
 
 | Check | Result |

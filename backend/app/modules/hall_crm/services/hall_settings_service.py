@@ -1,11 +1,12 @@
 from collections.abc import Sequence
+from datetime import timedelta
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import get_availability_cache, venue_availability_prefix
 from app.core.database.mixins import utcnow_naive
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import HallInUseError, NotFoundError
 from app.modules.hall_crm.repositories import HallSettingsRepository
 from app.modules.hall_crm.schemas import (
     HallCateringSchema,
@@ -15,11 +16,15 @@ from app.modules.hall_crm.schemas import (
     HallSettingsWrite,
     HallTierSchema,
 )
+from app.modules.hall_crm.services.occupancy import HallOccupancy
 from app.modules.services.repositories import VenueServiceRepository
 from app.modules.venues.models import Venue, VenueGuestTier
 from app.modules.venues.repositories import VenueGuestTierRepository, VenueRepository
 
 DEFAULT_CAPACITY = 300
+
+# How far ahead a removed hall or session is checked for bookings it still holds.
+FUTURE_HORIZON_DAYS = 3 * 366
 
 # Where a band that bookings still point at is moved when the owner drops it: out
 # of reach of any real guest count, so `get_for_guest_count` never picks it, while
@@ -27,6 +32,9 @@ DEFAULT_CAPACITY = 300
 PARKED_GUESTS = 1_000_000
 
 DEFAULT_SESSIONS = (
+    # The morning plov a wedding day often starts with, sold apart from the
+    # evening so one hall can host both.
+    HallSessionSchema(key="nahor", label="Nahor osh", starts_at="06:00", ends_at="10:00"),
     HallSessionSchema(key="kunduzgi", label="Kunduzi", starts_at="11:00", ends_at="16:00"),
     HallSessionSchema(key="kechki", label="Kechqurun", starts_at="18:00", ends_at="23:00"),
 )
@@ -59,6 +67,7 @@ class HallSettingsService:
 
     async def replace(self, venue_id: int, payload: HallSettingsWrite) -> HallSettingsRead:
         venue = await self.require_venue(venue_id)
+        await self._guard_removed_slots(venue_id, payload)
         await self.settings.upsert(venue_id, payload.model_dump(mode="json"))
         await self._mirror_tiers(venue, payload.tiers)
         await self.venues.update_fields(
@@ -68,6 +77,24 @@ class HallSettingsService:
         await self.session.commit()
         await get_availability_cache().invalidate(venue_availability_prefix(venue_id))
         return HallSettingsRead(**payload.model_dump(), venue_id=venue_id, is_default=False)
+
+    async def _guard_removed_slots(self, venue_id: int, payload: HallSettingsWrite) -> None:
+        """A hall or session that future bookings hold cannot be dropped; the
+        days are in `details.dates`. A smaller capacity is fine — bookings made
+        stay as they were."""
+        halls = {hall.key for hall in payload.halls}
+        sessions = {session.key for session in payload.sessions}
+        today = utcnow_naive().date()
+        taken = await HallOccupancy(self.session).taken(
+            venue_id, today, today + timedelta(days=FUTURE_HORIZON_DAYS)
+        )
+        dates = sorted(
+            day
+            for day, slots in taken.items()
+            if any(hall not in halls or session not in sessions for hall, session in slots)
+        )
+        if dates:
+            raise HallInUseError(details={"dates": [day.isoformat() for day in dates]})
 
     async def require_venue(self, venue_id: int) -> Venue:
         venue = await self.venues.get_by_id(venue_id)

@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import (
     DomainError,
+    HallSlotTakenError,
     PhoneAlreadyRegisteredError,
     TableAlreadyBookedError,
     TableHasOpenOrderError,
@@ -20,6 +21,8 @@ from app.core.exceptions import (
 CONSTRAINT_ERRORS: dict[str, type[DomainError]] = {
     "no_overlapping_table_bookings": TableAlreadyBookedError,
     "one_hall_event_per_day": VenueAlreadyBookedError,
+    "one_hall_event_per_slot": HallSlotTakenError,
+    "uq_hall_crm_events_slot": HallSlotTakenError,
     "one_open_order_per_table": TableHasOpenOrderError,
     # Postgres generated `users_phone_key` from the column's `unique=True`.
     # `uq_users_phone` is kept so a future rename does not silently stop matching.

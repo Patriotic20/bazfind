@@ -10,8 +10,10 @@ from app.modules.bookings.schemas.booking import (
     CheckInRequest,
     DepositPolicy,
     HallEventCreate,
+    HallInfoRead,
     PriceQuote,
     SeatedSummary,
+    SessionInfoRead,
     TableReservationCreate,
     VenueBookingRead,
 )
@@ -38,9 +40,11 @@ __all__ = [
     "CheckInRequest",
     "DepositPolicy",
     "HallEventCreate",
+    "HallInfoRead",
     "PriceLineRead",
     "PriceQuote",
     "SeatedSummary",
+    "SessionInfoRead",
     "TableReservationCreate",
     "VenueBookingRead",
 ]

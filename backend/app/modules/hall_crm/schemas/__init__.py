@@ -1,3 +1,8 @@
+from app.modules.hall_crm.schemas.availability import (
+    HallAvailabilityRead,
+    HallSlotStatus,
+    HallSlotUnavailable,
+)
 from app.modules.hall_crm.schemas.block import HallBlockRead, HallBlockWrite
 from app.modules.hall_crm.schemas.common import ClockTime, Key, Uid
 from app.modules.hall_crm.schemas.event import (
@@ -22,6 +27,7 @@ from app.modules.hall_crm.schemas.task import HallTaskRead, HallTaskWrite
 
 __all__ = [
     "ClockTime",
+    "HallAvailabilityRead",
     "HallBlockRead",
     "HallBlockWrite",
     "HallCateringSchema",
@@ -36,6 +42,8 @@ __all__ = [
     "HallSessionSchema",
     "HallSettingsRead",
     "HallSettingsWrite",
+    "HallSlotStatus",
+    "HallSlotUnavailable",
     "HallTaskRead",
     "HallTaskWrite",
     "HallTierSchema",

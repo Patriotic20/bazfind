@@ -181,6 +181,41 @@ class CapacityExceededError(DomainError):
     message = "Bu mehmonlar soni uchun joy mos kelmaydi"
 
 
+# --- to'yxona halls and sessions -------------------------------------------
+
+
+class HallSlotTakenError(DomainError):
+    code = "hall_slot_taken"
+    message = "Bu kun, zal va seans band — boshqasini tanlang"
+
+
+class HallSlotClosedError(DomainError):
+    code = "hall_slot_closed"
+    message = "Bu kun, zal va seans to'yxona tomonidan yopilgan"
+
+
+class HallNotFoundError(DomainError):
+    code = "hall_not_found"
+    message = "Bunday zal yo'q"
+
+
+class SessionNotFoundError(DomainError):
+    code = "session_not_found"
+    message = "Bunday seans yo'q"
+
+
+class HallCapacityExceededError(CapacityExceededError):
+    code = "hall_capacity_exceeded"
+    message = "Mehmonlar soni zal sig'imidan ko'p"
+
+
+class HallInUseError(DomainError):
+    """A hall or session still holds future bookings and cannot be removed."""
+
+    code = "hall_in_use"
+    message = "Bu zal yoki seansda kelgusi bronlar bor — avval ularni ko'chiring"
+
+
 class DepositRequiredError(DomainError):
     code = "deposit_required"
     message = "Bu bronni tasdiqlash uchun oldindan to'lov talab qilinadi"

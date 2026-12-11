@@ -160,3 +160,10 @@ async def client() -> AsyncGenerator[AsyncClient]:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as async_client:
         yield async_client
+
+
+@pytest.fixture(autouse=True)
+def _phone_verification_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer's backend/.env may carry a real Telegram Gateway token. The
+    suite must neither send codes nor demand them unless a test switches that on."""
+    monkeypatch.setattr(settings.telegram, "gateway_token", "")

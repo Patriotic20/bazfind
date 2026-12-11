@@ -3,14 +3,17 @@ from datetime import UTC, datetime, timedelta
 from datetime import date as date_type
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import get_availability_cache, venue_availability_prefix
 from app.core.database.mixins import utcnow_naive
-from app.core.exceptions import VenueAlreadyBookedError
+from app.core.exceptions import HallNotFoundError, HallSlotTakenError, SessionNotFoundError
+from app.core.integrity import translate_integrity_error
 from app.modules.bookings.enums import BookingStatus
 from app.modules.bookings.models import Booking
 from app.modules.bookings.repositories import BookingRepository
+from app.modules.bookings.repositories.booking_repository import ACTIVE_BOOKING_STATUSES
 from app.modules.hall_crm.enums import (
     BOOKED_STAGES,
     HallEventSource,
@@ -21,6 +24,7 @@ from app.modules.hall_crm.models import HallEvent
 from app.modules.hall_crm.repositories import HallEventRepository
 from app.modules.hall_crm.schemas import HallEventRead, HallEventWrite, HallSettingsRead
 from app.modules.hall_crm.services.hall_settings_service import HallSettingsService
+from app.modules.hall_crm.services.occupancy import HallOccupancy
 from app.modules.hall_crm.services.slots import session_for
 
 # Where an online booking's status puts its card in the pipeline.
@@ -68,12 +72,14 @@ class HallEventService:
         self.events = HallEventRepository(session)
         self.bookings = BookingRepository(session)
         self.settings = HallSettingsService(session)
+        self.occupancy = HallOccupancy(session)
 
     async def list(
         self, venue_id: int, date_from: date_type | None, date_to: date_type | None
     ) -> Sequence[HallEventRead]:
         settings = await self.settings.settings_in_transaction(venue_id)
-        if await self._import_bookings(venue_id, settings):
+        expired = await self.occupancy.expire_unanswered(venue_id)
+        if await self._import_bookings(venue_id, settings) or expired:
             await self.session.commit()
         rows = await self.events.list_for_venue(venue_id, date_from, date_to)
         return [HallEventRead.model_validate(row) for row in rows]
@@ -82,11 +88,14 @@ class HallEventService:
         self, user_id: int, venue_id: int, uid: str, payload: HallEventWrite
     ) -> HallEventRead:
         await self.settings.require_venue(venue_id)
-        if payload.stage in BOOKED_STAGES:
-            await self._guard_slot(venue_id, uid, payload)
+        event = await self.events.get_by_uid(venue_id, uid)
+        days = {payload.event_date} | ({event.event_date} if event is not None else set())
+        # In date order, so two writes touching the same two days cannot deadlock.
+        for day in sorted(days):
+            await self.occupancy.lock_day(venue_id, day)
+        await self._guard_slot(venue_id, uid, payload, event)
 
         values = self._values(payload)
-        event = await self.events.get_by_uid(venue_id, uid)
         if event is None:
             event = await self.events.create(HallEvent(venue_id=venue_id, uid=uid, **values))
         else:
@@ -98,7 +107,10 @@ class HallEventService:
                 await self._push_stage(event, user_id)
             event = await self.events.save(event)
 
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError as error:
+            raise translate_integrity_error(error) from error
         await get_availability_cache().invalidate(venue_availability_prefix(venue_id))
         return HallEventRead.model_validate(event)
 
@@ -127,18 +139,55 @@ class HallEventService:
         values.update(payload.model_dump(mode="json", include=JSON_FIELDS))
         return values
 
-    async def _guard_slot(self, venue_id: int, uid: str, payload: HallEventWrite) -> None:
-        """One deposited card per hall and session — the second deposit is refused."""
-        rivals = await self.events.list_booked(venue_id, payload.event_date, payload.event_date)
-        for rival in rivals:
-            if (
-                rival.uid != uid
-                and rival.hall_key == payload.hall_key
-                and rival.session_key == payload.session_key
-            ):
-                raise VenueAlreadyBookedError(
-                    "Bu kun va seansda zal band",
-                    details={"uid": rival.uid},
+    async def _guard_slot(
+        self, venue_id: int, uid: str, payload: HallEventWrite, event: HallEvent | None
+    ) -> None:
+        """A card may not take a slot someone else holds.
+
+        An owner's own card holds its slot once the deposit is in. A card tied to
+        an online booking moves that booking with it — to another day, hall or
+        session — so the booking's slot follows the card the owner rearranged,
+        and the new one is checked first. The owner may put a card on a slot they
+        closed themselves; only another family's hold refuses it.
+        """
+        linked = event is not None and event.booking_id is not None
+        moved = event is None or (event.event_date, event.hall_key, event.session_key) != (
+            payload.event_date,
+            payload.hall_key,
+            payload.session_key,
+        )
+        if not linked and payload.stage not in BOOKED_STAGES:
+            return
+        if linked and not moved:
+            return
+        booking_id = event.booking_id if event is not None else None
+        taken = await self.occupancy.taken(
+            venue_id,
+            payload.event_date,
+            payload.event_date,
+            exclude_booking_id=booking_id,
+            exclude_uid=uid,
+        )
+        if (payload.hall_key, payload.session_key) in taken.get(payload.event_date, set()):
+            raise HallSlotTakenError()
+        if linked and booking_id is not None:
+            # The booking carries how its hall and session read, so they must be
+            # real ones; an owner's own card may use keys not yet saved.
+            settings = await self.settings.settings_in_transaction(venue_id)
+            hall = next((h for h in settings.halls if h.key == payload.hall_key), None)
+            session = next((s for s in settings.sessions if s.key == payload.session_key), None)
+            if hall is None:
+                raise HallNotFoundError()
+            if session is None:
+                raise SessionNotFoundError()
+            booking = await self.bookings.get_by_id(booking_id)
+            if booking is not None and booking.status in ACTIVE_BOOKING_STATUSES:
+                await self.bookings.move_hall_slot(
+                    booking_id,
+                    payload.event_date,
+                    hall.model_dump(mode="json"),
+                    session.model_dump(mode="json"),
+                    utcnow_naive(),
                 )
 
     async def _push_stage(self, event: HallEvent, user_id: int) -> None:
@@ -194,12 +243,18 @@ class HallEventService:
     async def _card_for(
         self, venue_id: int, booking: Booking, settings: HallSettingsRead
     ) -> HallEvent:
-        session_key = session_for(settings, booking.start_time)
-        booked = await self.events.list_booked(venue_id, booking.booking_date, booking.booking_date)
-        taken = {event.hall_key for event in booked if event.session_key == session_key}
-        roomy = [hall for hall in settings.halls if hall.capacity >= booking.guests_count]
-        free = [hall for hall in roomy or settings.halls if hall.key not in taken]
-        hall = (free or roomy or settings.halls)[0]
+        if booking.hall_key is not None and booking.session_key is not None:
+            # Booked for a named hall and session: the card goes exactly there.
+            session_key, hall_key = booking.session_key, booking.hall_key
+        else:
+            session_key = session_for(settings, booking.start_time)
+            booked = await self.events.list_booked(
+                venue_id, booking.booking_date, booking.booking_date
+            )
+            taken = {event.hall_key for event in booked if event.session_key == session_key}
+            roomy = [hall for hall in settings.halls if hall.capacity >= booking.guests_count]
+            free = [hall for hall in roomy or settings.halls if hall.key not in taken]
+            hall_key = (free or roomy or settings.halls)[0].key
 
         created_at = booking.created_at.replace(tzinfo=UTC).isoformat()
         notes: list[dict[str, Any]] = []
@@ -218,7 +273,7 @@ class HallEventService:
             event_type=HallEventType.WEDDING,
             event_date=booking.booking_date,
             session_key=session_key,
-            hall_key=hall.key,
+            hall_key=hall_key,
             guests=booking.guests_count,
             catering_key=None,
             discount=0,

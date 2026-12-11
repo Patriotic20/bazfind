@@ -14,6 +14,7 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -68,6 +69,20 @@ class HallEvent(IdIntPk, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("venue_id", "uid", name="uq_hall_crm_events_venue_uid"),
         Index("ix_hall_crm_events_venue_id_event_date", "venue_id", "event_date"),
+        # A slot sold by the owner — phone, walk-in — once a deposit is in. Cards
+        # tied to an online booking are held by the booking's own index instead.
+        Index(
+            "uq_hall_crm_events_slot",
+            "venue_id",
+            "event_date",
+            "hall_key",
+            "session_key",
+            unique=True,
+            postgresql_where=text(
+                "deleted_at IS NULL AND booking_id IS NULL"
+                " AND stage IN ('deposit', 'held', 'completed')"
+            ),
+        ),
         CheckConstraint(
             "stage IN ('new', 'contacted', 'viewed', 'deposit', 'held', 'completed', 'cancelled')",
             name="ck_hall_crm_events_stage",

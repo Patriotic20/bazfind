@@ -30,13 +30,18 @@ def taken_slots(
 ) -> set[Slot]:
     """Slots owned by a booked card or closed by hand, for one day."""
     taken: set[Slot] = {(event.hall_key, event.session_key) for event in events}
-    halls = [hall.key for hall in settings.halls]
-    sessions = [session.key for session in settings.sessions]
     for block in blocks:
-        for hall in halls if block.hall_key == ALL_KEY else [block.hall_key]:
-            for session in sessions if block.session_key == ALL_KEY else [block.session_key]:
-                taken.add((hall, session))
+        taken |= block_slots(settings, block.hall_key, block.session_key)
     return taken
+
+
+def block_slots(settings: HallSettingsRead, hall_key: str, session_key: str) -> set[Slot]:
+    """The slots a closing covers, with `all` spread over every hall or session."""
+    halls = [hall.key for hall in settings.halls] if hall_key == ALL_KEY else [hall_key]
+    sessions = (
+        [session.key for session in settings.sessions] if session_key == ALL_KEY else [session_key]
+    )
+    return {(hall, session) for hall in halls for session in sessions}
 
 
 def all_slots(settings: HallSettingsRead) -> set[Slot]:

@@ -68,18 +68,18 @@ class AvailabilityService:
     async def blocked_dates(
         self, venue_id: int, date_from: date_type, date_to: date_type
     ) -> BlockedDatesRead:
-        """The greyed-out chips: days a hall event already owns."""
+        """The greyed-out chips: days with no hall left in any session."""
         venue = await self.venues.get_by_id(venue_id)
         if venue is None:
             raise NotFoundError("Muassasa topilmadi")
 
-        dates = set(await self.bookings.blocked_dates_for_venue(venue_id, date_from, date_to))
-        # Days the to'yxona filled from its own CRM — phone and walk-in bookings —
-        # are just as taken for an online customer.
-        dates.update(
-            await HallAvailabilityService(self.session).closed_dates(venue_id, date_from, date_to)
+        # A day is greyed only when no hall is left in any session — online
+        # bookings and the to'yxona's own CRM alike. One booked hall used to
+        # close the whole day.
+        dates = await HallAvailabilityService(self.session).closed_dates(
+            venue_id, date_from, date_to
         )
-        return BlockedDatesRead(venue_id=venue_id, dates=sorted(dates))
+        return BlockedDatesRead(venue_id=venue_id, dates=list(dates))
 
     async def is_open_at(self, venue_id: int, booking_date: date_type, at: time) -> bool:
         return await self.venues.is_open_at(venue_id, datetime.combine(booking_date, at))

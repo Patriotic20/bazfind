@@ -49,9 +49,39 @@ class TableReservationCreate(_BookingCreateBase):
 class HallEventCreate(_BookingCreateBase):
     """To'yxona tadbiri. Narx bosqichi `guests_count` asosida serverda aniqlanadi,
     mijoz o'zi tanlamaydi.
+
+    `hall_key` va `session_key` — `GET /v1/venues/{id}/halls/availability` dagi
+    zal va seans; ikkalasi birga yuboriladi. Berilsa, vaqt seansdan olinadi.
+    Berilmasa, mehmonlar sig'adigan eng kichik bo'sh zal va boshlanish vaqtiga
+    to'g'ri keladigan seans tanlanadi.
     """
 
     venue_service_ids: list[int] = Field(default_factory=list)
+    hall_key: str | None = Field(default=None, min_length=1, max_length=40)
+    session_key: str | None = Field(default=None, min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def _hall_and_session_together(self) -> Self:
+        if (self.hall_key is None) != (self.session_key is None):
+            raise ValueError("`hall_key` va `session_key` birga yuboriladi")
+        return self
+
+
+class HallInfoRead(BaseModel):
+    """Bron qilingan zal — bron paytidagi nomi va sig'imi bilan."""
+
+    key: str
+    name: str
+    capacity: int
+
+
+class SessionInfoRead(BaseModel):
+    """Bron qilingan seans — bron paytidagi nomi va vaqti bilan."""
+
+    key: str
+    label: str
+    starts_at: str
+    ends_at: str
 
 
 class BookingUpdate(UpdateSchema):
@@ -84,6 +114,9 @@ class BookingListItem(ReadSchema):
     total_amount: Money
     currency: str
     table_number: int | None = None
+    # To'yxona broni uchun: zal va seans; eski bronlar va stol bronida — null.
+    hall: HallInfoRead | None = None
+    session: SessionInfoRead | None = None
 
 
 class BookingRead(ReadSchema):
@@ -116,6 +149,10 @@ class BookingRead(ReadSchema):
     seated_minutes: int | None = None
     cancelled_at: datetime | None = None
     completed_at: datetime | None = None
+    # To'yxona broni uchun: zal va seans; eski bronlar va stol bronida — null.
+    # Read from the model's `hall_info` and `session_info` columns.
+    hall: HallInfoRead | None = Field(default=None, validation_alias="hall_info")
+    session: SessionInfoRead | None = Field(default=None, validation_alias="session_info")
 
 
 class VenueBookingRead(BookingRead):

@@ -109,7 +109,8 @@ async def test_unsaved_settings_are_derived_from_the_branch(
     assert body["is_default"] is True
     assert body["halls"][0]["capacity"] == 500
     assert [tier["max_guests"] for tier in body["tiers"]] == [500]
-    assert len(body["sessions"]) == 2
+    # Nahor osh, Kunduzi and Kechqurun.
+    assert [session["key"] for session in body["sessions"]] == ["nahor", "kunduzgi", "kechki"]
 
 
 async def test_saved_price_bands_become_the_customer_apps_bands(

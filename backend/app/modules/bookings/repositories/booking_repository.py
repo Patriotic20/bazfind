@@ -259,24 +259,87 @@ class BookingRepository:
         await self.session.flush()
         return list(result.scalars().all())
 
-    async def blocked_dates_for_venue(
+    async def list_hall_slots(
+        self,
+        venue_id: int,
+        date_from: date_type,
+        date_to: date_type,
+        exclude_booking_id: int | None = None,
+    ) -> Sequence[tuple[date_type, str, str]]:
+        """(day, hall, session) of every live online hall booking that holds one."""
+        statement = select(Booking.booking_date, Booking.hall_key, Booking.session_key).where(
+            Booking.venue_id == venue_id,
+            Booking.kind == BookingKind.HALL_EVENT,
+            Booking.status.in_(ACTIVE_BOOKING_STATUSES),
+            Booking.hall_key.is_not(None),
+            Booking.session_key.is_not(None),
+            Booking.booking_date >= date_from,
+            Booking.booking_date <= date_to,
+        )
+        if exclude_booking_id is not None:
+            statement = statement.where(Booking.id != exclude_booking_id)
+        result = await self.session.execute(statement)
+        return [(row[0], str(row[1]), str(row[2])) for row in result.all()]
+
+    async def list_unslotted_hall_days(
         self, venue_id: int, date_from: date_type, date_to: date_type
-    ) -> Sequence[date_type]:
-        """Dates already taken by a hall event — the greyed-out chips in the
-        date picker. A hall is booked for the whole day, so one row blocks it."""
+    ) -> set[date_type]:
+        """Days held by live hall bookings made before halls had slots: those
+        still take the whole day, as they did when they were made."""
         result = await self.session.execute(
-            select(Booking.booking_date)
-            .where(
+            select(Booking.booking_date).where(
                 Booking.venue_id == venue_id,
                 Booking.kind == BookingKind.HALL_EVENT,
                 Booking.status.in_(ACTIVE_BOOKING_STATUSES),
+                Booking.hall_key.is_(None),
                 Booking.booking_date >= date_from,
                 Booking.booking_date <= date_to,
             )
-            .distinct()
-            .order_by(Booking.booking_date)
         )
+        return set(result.scalars().all())
+
+    async def expire_unanswered_hall_events(
+        self, venue_id: int, created_before: datetime, now: datetime
+    ) -> Sequence[int]:
+        """Hall requests the venue never answered become `expired`, which frees
+        their slot — an unanswered request must not hold a wedding date for months."""
+        result = await self.session.execute(
+            update(Booking)
+            .where(
+                Booking.venue_id == venue_id,
+                Booking.kind == BookingKind.HALL_EVENT,
+                Booking.status == BookingStatus.PENDING,
+                Booking.created_at <= created_before,
+            )
+            .values(status=BookingStatus.EXPIRED, updated_at=now)
+            .returning(Booking.id)
+        )
+        await self.session.flush()
         return list(result.scalars().all())
+
+    async def move_hall_slot(
+        self,
+        booking_id: int,
+        booking_date: date_type,
+        hall: dict[str, object],
+        session: dict[str, object],
+        now: datetime,
+    ) -> None:
+        """Put a hall booking in another day, hall or session — the old slot is
+        freed by the same statement that takes the new one."""
+        await self.session.execute(
+            update(Booking)
+            .where(Booking.id == booking_id)
+            .values(
+                booking_date=booking_date,
+                hall_key=hall["key"],
+                session_key=session["key"],
+                hall_info=hall,
+                session_info=session,
+                updated_at=now,
+            )
+        )
+        await self.session.flush()
 
     async def list_hall_events_for_venue(self, venue_id: int) -> Sequence[Booking]:
         """Every online to'yxona booking of a branch, for the CRM import."""
